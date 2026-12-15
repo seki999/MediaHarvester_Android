@@ -43,7 +43,8 @@
 <string name="background_hint">Background downloads follow Android limits and battery policy. Reopen and resume after force stop.</string>
 <string name="queued">Queued</string>
 <string name="downloading">Downloading</string>
-<string name="merging">Merge check</string>
+<string name="merging">Merging or converting</string>
+<string name="auto_mp4">Saves video as MP4 automatically</string>
 <string name="verifying">Verifying</string>
 <string name="saving">Saving</string>
 <string name="paused">Paused</string>

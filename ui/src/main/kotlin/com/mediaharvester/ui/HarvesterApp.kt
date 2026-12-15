@@ -130,7 +130,11 @@ private fun VideoCard(media: Media,prefs: Preferences,download: (Format?,String)
     Choice(chosen?.label.orEmpty(),media.formats.map {it.label},{label->chosen=media.formats.first {it.label==label}})
     if(chosen?.audioOnly==true) Choice(conversion.ifEmpty {"original"},listOf("original","mp3","m4a","opus"),{conversion=if(it=="original") "" else it})
    }
-   if(!media.website && (media.mime.startsWith("audio/") || media.mime.startsWith("video/"))) Choice(conversion.ifEmpty {"original"},listOf("original","mp3","m4a","opus") + if(media.mime.startsWith("video/")) listOf("mp4") else emptyList(),{conversion=if(it=="original") "" else it})
+   if(!media.website && (media.mime.startsWith("audio/") || media.mime.startsWith("video/"))) {
+    val defaultOutput=if(media.mime.startsWith("video/")) "mp4" else "original"
+    Choice(conversion.ifEmpty {defaultOutput},listOf(defaultOutput,"mp3","m4a","opus"),{conversion=if(it==defaultOutput) "" else it})
+   }
+   if(media.mime.startsWith("video/") && chosen?.audioOnly!=true && (media.website || conversion.isEmpty())) Text(s(R.string.auto_mp4),style=MaterialTheme.typography.bodySmall)
    Button(onClick={download(chosen,if(chosen?.audioOnly==true || !media.website) conversion else "")},enabled=chosen!=null || !media.website) { Text(s(R.string.download)) }
   }
  }

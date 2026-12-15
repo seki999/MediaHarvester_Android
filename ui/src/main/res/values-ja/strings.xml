@@ -43,7 +43,8 @@
 <string name="background_hint">バックグラウンド処理はAndroidと省電力設定の制限を受けます。強制停止後はアプリを開いて再開してください。</string>
 <string name="queued">待機中</string>
 <string name="downloading">ダウンロード中</string>
-<string name="merging">結合の確認</string>
+<string name="merging">結合・変換中</string>
+<string name="auto_mp4">動画を自動で MP4 として保存</string>
 <string name="verifying">検証中</string>
 <string name="saving">保存中</string>
 <string name="paused">一時停止中</string>

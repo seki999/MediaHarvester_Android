@@ -105,6 +105,7 @@ class DownloadCoordinator(private val context: Context, private val http: Downlo
   try {
    var task=dao.get(id) ?: return
    val directory=dir(id)
+   val saveAsMp4=VideoOutput.isMp4Task(task.mime,task.conversion)
    var output = if(task.website) {
     extractor.download(task.url,task.selector,task.conversion,File(directory,"website"),id,settings.flow.value.rate,task.mime.startsWith("audio/")) { percent,eta,line ->
      // Callback is synchronous on the native engine reader thread; serialize persistence before returning.
@@ -115,7 +116,7 @@ class DownloadCoordinator(private val context: Context, private val http: Downlo
       }
       if(line.startsWith("[Merger]") || line.startsWith("[ExtractAudio]")) dao.transition(id,"DOWNLOADING","MERGING","")
      }
-    }.also { if(dao.get(id)?.state=="DOWNLOADING") advance(id,TaskState.DOWNLOADING,TaskState.MERGING); advance(id,TaskState.MERGING,TaskState.VERIFYING) }
+    }
    } else {
     var result: File?=null
     for(attempt in 0..3) {
@@ -127,25 +128,37 @@ class DownloadCoordinator(private val context: Context, private val http: Downlo
       delay(1000L shl attempt)
      }
     }
-    advance(id,TaskState.DOWNLOADING,if(task.conversion.isNotEmpty()) TaskState.MERGING else TaskState.VERIFYING)
     result ?: error("No downloaded file")
    }
    currentCoroutineContext().ensureActive()
+   val needsMp4=saveAsMp4 && !VideoOutput.hasMp4Container(output)
+   val directAudioConversion=!task.website && task.conversion.isNotEmpty() && !saveAsMp4
+   var stage=TaskState.valueOf(dao.get(id)!!.state)
+   if(stage==TaskState.DOWNLOADING && (task.website || needsMp4 || directAudioConversion)) {
+    advance(id,stage,TaskState.MERGING); stage=TaskState.MERGING
+   }
+   val inputExtension=if(task.website) output.extension else android.webkit.MimeTypeMap.getSingleton()
+    .getExtensionFromMimeType(task.mime).orEmpty()
+   if(needsMp4) {
+    // Keep the source in its original location for pause or retry and store the
+    // conversion outside the website engine's own output set.
+    val converted=File(directory,"converted-video.mp4")
+    FfmpegRunner(context).convertVideoToMp4(output,converted); output=converted
+   } else if(directAudioConversion) {
+    val converted=File(directory,"converted.${task.conversion}")
+    FfmpegRunner(context).convert(output,converted,task.conversion); output=converted
+   }
+   advance(id,stage,TaskState.VERIFYING)
    if(task.website) {
     // Decode every selected stream before publication; container metadata alone
     // cannot establish that resumed fragments form an intact media stream.
-    val requiredStream = if (task.mime.startsWith("audio/")) "0:a:0" else "0:v:0"
+    val requiredStream = if (task.mime.startsWith("audio/")) "0:a:0" else "0:V:0"
     val decodeArgs = mutableListOf("-xerror","-err_detect","explode","-i",output.path,"-map",requiredStream)
     if (!task.mime.startsWith("audio/")) decodeArgs.addAll(listOf("-map","0:a?"))
     decodeArgs.addAll(listOf("-f","null","-"))
     // Requiring a real primary stream prevents a zero-stream file from
     // passing when Android metadata is unavailable (Pinterest/HLS).
     FfmpegRunner(context).run(decodeArgs)
-   }
-   if(!task.website && task.conversion.isNotEmpty()) {
-    val converted=File(directory,"converted.${task.conversion}")
-    FfmpegRunner(context).convert(output,converted,task.conversion); output=converted
-    advance(id,TaskState.MERGING,TaskState.VERIFYING)
    }
    if(task.mime.startsWith("image/")) {
     val options=BitmapFactory.Options().apply { inJustDecodeBounds=true }
@@ -165,9 +178,9 @@ class DownloadCoordinator(private val context: Context, private val http: Downlo
    if(duplicate!=null) {
     dao.complete(id,duplicate.outputUri,digest,output.length()); directory.deleteRecursively(); return
    }
-   val ext=if(task.website || task.conversion.isNotEmpty()) output.extension else android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(task.mime) ?: task.mime.substringAfter('/').substringBefore('+').replace("jpeg","jpg")
-   val name=if(task.title.endsWith(".$ext",true)) task.title else "${task.title}.$ext"
-   val outputMime=when(ext.lowercase()) {"m4a"->"audio/mp4";"mp3"->"audio/mpeg";"opus","ogg"->"audio/ogg";"mkv"->"video/x-matroska";"webm"->if(task.mime.startsWith("audio/")) "audio/webm" else "video/webm";else->android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext.lowercase()) ?: task.mime}
+   val ext=if(saveAsMp4) "mp4" else if(task.website || task.conversion.isNotEmpty()) output.extension else inputExtension.ifEmpty { task.mime.substringAfter('/').substringBefore('+').replace("jpeg","jpg") }
+   val name=if(saveAsMp4) VideoOutput.mp4Name(task.title,inputExtension) else if(task.title.endsWith(".$ext",true)) task.title else "${task.title}.$ext"
+   val outputMime=if(saveAsMp4) "video/mp4" else when(ext.lowercase()) {"m4a"->"audio/mp4";"mp3"->"audio/mpeg";"opus","ogg"->"audio/ogg";"mkv"->"video/x-matroska";"webm"->if(task.mime.startsWith("audio/")) "audio/webm" else "video/webm";else->android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext.lowercase()) ?: task.mime}
    val uri=publisher.allocate(name,outputMime,task.destination,task.gallery)
    // Durable publication journal: output URI + checksum are persisted before copying.
    if(dao.journal(id,uri.toString(),digest,outputMime)!=1) { publisher.remove(uri.toString()); throw CancellationException() }
@@ -186,6 +199,7 @@ class DownloadCoordinator(private val context: Context, private val http: Downlo
     // Engine exceptions can contain signed URLs or headers; persist a bounded, redacted message.
     val detail = (e.message ?: e.javaClass.simpleName).replace(Regex("https?://\\S+"),"[URL]").replace(Regex("(?i)(cookie|authorization):[^\n]*"),"[redacted]").takeLast(800)
     val hint = when {
+     detail.contains("FFmpeg runtime requires 4 KiB") -> "此设备使用 16 KB 内存页，当前内置转换引擎无法转为 MP4"
      detail.contains("Requested format is not available",true) -> "兼容客户端不提供所选格式或分辨率；请重新解析视频并选择可用格式，原数据已保留"
      detail.contains("403") -> "HTTP 403：YouTube/CDN 拒绝访问，已刷新地址并尝试兼容客户端；请到设置检查引擎更新，必要时重新解析并选择可用格式"
      detail.contains("429") -> "HTTP 429：请求过于频繁，请稍后重试"

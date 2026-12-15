@@ -43,7 +43,8 @@
 <string name="background_hint">后台下载受 Android 系统预算和厂商省电策略限制。强制停止后需重新打开应用继续任务。</string>
 <string name="queued">排队中</string>
 <string name="downloading">下载中</string>
-<string name="merging">合并检查</string>
+<string name="merging">正在合并或转换</string>
+<string name="auto_mp4">视频自动保存为 MP4</string>
 <string name="verifying">校验中</string>
 <string name="saving">保存中</string>
 <string name="paused">已暂停</string>

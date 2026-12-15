@@ -110,6 +110,53 @@ class IntegrationTest {
   val reopened=DownloadCoordinator(context,HttpEngine(OkHttpClient()));reopened.initialize()
   assertEquals("COMPLETED",reopened.dao.get(t.id)!!.state);reopened.database.close();source.delete()
  }
+ @Test fun downloadedVideosPublishAsMp4AndExistingMp4StaysByteIdentical(): Unit=runBlocking {
+  val root=File(context.cacheDir,"mp4-download-test").apply{mkdirs()}
+  try {
+   val ff=FfmpegRunner(context)
+   val mkv=File(root,"non-mp4.mkv"); val mp4=File(root,"already-mp4.mp4")
+   val videoArgs=listOf("-f","lavfi","-i","color=c=blue:s=160x120:d=1")
+   val audioArgs=listOf("-f","lavfi","-i","sine=frequency=440:duration=1")
+   ff.run(videoArgs+audioArgs+listOf("-c:v","mpeg4","-c:a","pcm_s16le",mkv.path))
+   ff.run(videoArgs+listOf("-an","-c:v","libx264",mp4.path))
+   coordinator.settings.save(coordinator.settings.flow.value.copy(concurrency=1,directory="",gallery=false))
+   val ids=listOf(mkv,mp4).mapIndexed { idx,input ->
+    val mime=if(idx==0) "video/x-matroska" else "video/mp4"
+    server.enqueue(MockResponse().setHeader("Content-Type",mime).setBody(Buffer().write(input.readBytes())))
+    coordinator.enqueue(Media(server.url("/${input.name}").toString(),input.name,mime),null,"")
+    coordinator.dao.all().last().id
+   }
+   finish(this,ids)
+   for((idx,id) in ids.withIndex()) {
+    val task=coordinator.dao.get(id)!!
+    val uri=Uri.parse(task.outputUri)
+    assertEquals("video/mp4",task.mime)
+    context.contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)!!.use { cursor ->
+     assertTrue(cursor.moveToFirst());assertTrue(cursor.getString(0).endsWith(".mp4"))
+     assertFalse(cursor.getString(0).contains(".mkv"))
+    }
+    val local=File(root,"saved-$idx.mp4")
+    context.contentResolver.openInputStream(uri)!!.use { source -> local.outputStream().use { source.copyTo(it) } }
+    assertTrue(VideoOutput.hasMp4Container(local))
+    if(idx==0) {
+     assertNotEquals(sha256(mkv),task.digest)
+     coordinator.extractor.verify(local,false,true)
+     ff.run(listOf("-xerror","-i",local.path,"-map","0:V:0","-map","0:a:0","-f","null","-"))
+    } else assertArrayEquals(mp4.readBytes(),local.readBytes())
+   }
+  } finally { root.deleteRecursively() }
+ }
+ @Test fun failedMp4ConversionKeepsOriginalAndDoesNotPublish(): Unit=runBlocking {
+  val corrupt="invalid video".toByteArray()
+  server.enqueue(MockResponse().setHeader("Content-Type","video/webm").setBody(Buffer().write(corrupt)))
+  coordinator.enqueue(Media(server.url("/bad.webm").toString(),"bad.webm","video/webm"),null,"")
+  val id=coordinator.dao.all().last().id
+  withTimeout(10000){ while(coordinator.dao.get(id)!!.state!="FAILED") {coordinator.schedule(this@runBlocking);delay(100)} }
+  assertTrue(coordinator.dao.get(id)!!.outputUri.isEmpty())
+  val dir=File(context.filesDir,"tasks/$id")
+  assertArrayEquals(corrupt,File(dir,"payload.part").readBytes())
+  assertFalse(File(dir,"converted-video.mp4").exists())
+ }
  @Test fun nativeFfmpegMergesRealVideoAndAudio(): Unit=runBlocking {
   coordinator.extractor.initialize()
   val root=File(context.cacheDir,"merge-test").apply{mkdirs()}
